@@ -1,5 +1,5 @@
 /* S.K Concept — Service Worker (offline support) */
-const CACHE_NAME = "sk-concept-v1";
+const CACHE_NAME = "sk-concept-v2";
 
 const ASSETS = [
   "./index.html",

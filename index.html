@@ -256,6 +256,59 @@
   .badge-pending { background: #fef3c7; color: #92400e; }
   .badge-entered { background: #dbeafe; color: #1e40af; }
   .badge-verified { background: #dcfce7; color: #166534; }
+  .badge-ready { background: #ede9fe; color: #5b21b6; }
+
+  /* Progress, Copy & Toast */
+  .progress { background: #e2e8f0; border-radius: 8px; height: 14px; overflow: hidden; flex: 1; min-width: 140px; }
+  .progress-fill { background: var(--teal); height: 100%; border-radius: 8px; transition: width 0.3s; }
+  .copy-btn {
+    background: #fff;
+    border: 1.5px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 9px;
+    font-size: 14px;
+    cursor: pointer;
+    flex-shrink: 0;
+    line-height: 1.4;
+  }
+  .copy-btn:hover { background: var(--primary-light); border-color: var(--primary); opacity: 1; }
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #0f172a;
+    color: #fff;
+    padding: 11px 20px;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 15px;
+    z-index: 300;
+    opacity: 0;
+    transition: 0.25s;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; }
+  .missing-box {
+    background: #fef3c7;
+    border: 1.5px solid #fde68a;
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    font-size: 14px;
+    color: #92400e;
+    font-weight: 600;
+  }
+  .ok-box {
+    background: #dcfce7;
+    border: 1.5px solid #bbf7d0;
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    font-size: 14px;
+    color: #166534;
+    font-weight: 700;
+  }
 
   /* Dashboard */
   .dashboard {
@@ -498,6 +551,8 @@
 
     <div class="class-tabs" id="udiseClassTabs"></div>
 
+    <div id="udiseProgress"></div>
+
     <div class="split-layout">
       <div class="card">
         <h3 style="margin-top:0;" id="udiseListTitle">UDISE क्लास लिस्ट</h3>
@@ -567,6 +622,9 @@
     <div id="modalBody"></div>
   </div>
 </div>
+
+<!-- TOAST -->
+<div id="toast" class="toast"></div>
 
 <script>
 const CLASSES = ["Class 3", "Class 4", "Class 5", "Class 6", "Class 7", "Class 8", "Class 9", "Class 10", "Class 11", "Class 12"];
@@ -679,7 +737,9 @@ function renderDashboard() {
     else if (st === 'A') absent++;
   });
 
-  const udisePending = appData.udiseStudents.filter(u => (u.status || 'Pending') !== 'Verified').length;
+  const udiseTotal = appData.udiseStudents.length;
+  const udiseEntered = appData.udiseStudents.filter(u => u.status === 'Entered' || u.status === 'Verified').length;
+  const udiseIncomplete = appData.udiseStudents.filter(u => udiseMissing(u).length > 0).length;
 
   el.innerHTML = `
     <div class="stat-card success" onclick="showView('students')">
@@ -707,9 +767,9 @@ function renderDashboard() {
     </div>
     <div class="stat-card purple" onclick="showView('udise')">
       <div class="stat-icon">🏫</div>
-      <div class="stat-val">${udisePending}</div>
-      <div class="stat-label">UDISE काम बाकी</div>
-      <div class="stat-sub">कुल ${appData.udiseStudents.length} बच्चे</div>
+      <div class="stat-val">${udiseTotal - udiseEntered}</div>
+      <div class="stat-label">UDISE एंट्री बाकी</div>
+      <div class="stat-sub">कुल ${udiseTotal} • ${udiseIncomplete} डेटा अधूरा</div>
     </div>
   `;
 }
@@ -1213,8 +1273,110 @@ function deleteTeacher(id) {
   renderTeacherSection();
 }
 
+/* ==================== HELPERS: copy, toast, validation ==================== */
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  if (!t) return;
+  t.innerText = msg;
+  t.classList.add('show');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
+}
+
+function copyText(text, msg) {
+  const done = () => showToast(msg || 'कॉपी हो गया ✓');
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+
+function fallbackCopy(text, done) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); done(); }
+  catch (e) { showToast('कॉपी नहीं हो सका — टेक्स्ट चुनकर Ctrl+C दबाएँ'); }
+  document.body.removeChild(ta);
+}
+
+function copyField(btn) {
+  copyText(btn.getAttribute('data-v') || '');
+}
+
+function fieldBox(label, value, copyable) {
+  const empty = (value === undefined || value === null || String(value).trim() === '');
+  const shown = empty ? '<span style="color:#94a3b8; font-weight:600;">भरा नहीं</span>' : esc(value);
+  return `
+    <div class="info-box">
+      <div class="info-label">${label}</div>
+      <div class="info-val" style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:16px;">
+        <span>${shown}</span>
+        ${(!empty && copyable) ? `<button class="copy-btn" data-v="${esc(value)}" onclick="copyField(this)" title="यह जानकारी कॉपी करें">📋</button>` : ''}
+      </div>
+    </div>`;
+}
+
+const UDISE_STATUS = {
+  Pending: '⏳ डेटा अधूरा',
+  Ready: '📋 डेटा तैयार',
+  Entered: '✅ एंट्री हो गई',
+  Verified: '🏅 PEN आ गया'
+};
+const STATUS_BTN_CLASS = {
+  Pending: 'btn-danger',
+  Ready: 'btn-purple',
+  Entered: 'btn-primary',
+  Verified: 'btn-success'
+};
+
+// जिन फ़ील्ड के बिना UDISE एंट्री अधूरी मानी जाती है
+function udiseMissing(u) {
+  const miss = [];
+  if (!u.name) miss.push('बच्चे का नाम');
+  if (!u.parentName) miss.push('पिता का नाम');
+  if (!u.gender) miss.push('लिंग');
+  if (!u.dob) miss.push('जन्मतिथि');
+  if (!u.aadhaar) miss.push('आधार नंबर');
+  else if (!/^\d{12}$/.test(String(u.aadhaar).replace(/\s/g, ''))) miss.push('आधार 12 अंक का नहीं');
+  if (!u.admissionDate) miss.push('एडमिशन तिथि');
+  return miss;
+}
+
+// शैक्षणिक सत्र: अप्रैल से मार्च
+function currentSession() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const start = d.getMonth() + 1 >= 4 ? y : y - 1;
+  return `${start}-${String(start + 1).slice(2)}`;
+}
+
+function validateUdiseData(d) {
+  if (d.aadhaar && !/^\d{12}$/.test(d.aadhaar)) {
+    return `आधार नंबर 12 अंक का होना चाहिए (अभी ${d.aadhaar.length} अंक हैं)।`;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  if (d.dob && d.dob > today) return "जन्मतिथि भविष्य की नहीं हो सकती।";
+  if (d.admissionDate && d.admissionDate > today) return "एडमिशन तिथि आज के बाद की नहीं हो सकती।";
+  if (d.dob && d.admissionDate && d.admissionDate < d.dob) return "एडमिशन तिथि, जन्मतिथि से पहले नहीं हो सकती।";
+  if (d.udiseCode && !/^\d{11}$/.test(d.udiseCode)) return "UDISE कोड 11 अंकों का होना चाहिए।";
+  return "";
+}
+
 /* ==================== UDISE MODULE (SEPARATE STORAGE) ==================== */
 function renderUdiseSection() {
+  renderUdiseProgress();
   const tabs = document.getElementById('udiseClassTabs');
   tabs.innerHTML = CLASSES.map(c => `
     <button class="class-tab ${c === selectedUdiseClass ? 'udise-active' : ''}" onclick="selectUdiseClass('${c}')">${c}</button>
@@ -1229,12 +1391,79 @@ function renderUdiseSection() {
   } else {
     container.innerHTML = list.map(u => `
       <div class="list-item ${u.id === selectedUdiseId ? 'selected' : ''}" onclick="selectUdiseStudent('${u.id}')">
-        <span>${u.name}</span>
-        <span class="badge badge-${(u.status || 'pending').toLowerCase()}">${u.status || 'Pending'}</span>
+        <span>${esc(u.name)}</span>
+        <span class="badge badge-${(u.status || 'pending').toLowerCase()}">${UDISE_STATUS[u.status] || '⏳ डेटा अधूरा'}</span>
       </div>
     `).join('');
   }
   renderUdiseDetail();
+}
+
+// क्लास वाइज़ प्रगति बार — कितनों की एंट्री हो गई, कितनों का डेटा पूरा
+function renderUdiseProgress() {
+  const el = document.getElementById('udiseProgress');
+  if (!el) return;
+  const list = appData.udiseStudents.filter(u => u.className === selectedUdiseClass);
+  const total = list.length;
+  if (total === 0) {
+    el.innerHTML = `<p style="color:var(--muted); margin:0 0 6px; font-size:14px;">अभी इस क्लास में कोई UDISE रिकॉर्ड नहीं — नया बच्चा जोड़ने पर प्रगति यहाँ दिखेगी।</p>`;
+    return;
+  }
+  const entered = list.filter(u => u.status === 'Entered' || u.status === 'Verified').length;
+  const complete = list.filter(u => udiseMissing(u).length === 0).length;
+  const pct = Math.round(entered * 100 / total);
+  el.innerHTML = `
+    <div class="att-controls" style="margin-bottom:14px;">
+      <strong style="color:var(--purple);">${esc(selectedUdiseClass)}</strong>
+      <span class="badge badge-entered">${entered}/${total} एंट्री हो गई</span>
+      <span class="badge badge-verified">${complete}/${total} डेटा पूरा</span>
+      <div class="progress"><div class="progress-fill" style="width:${pct}%"></div></div>
+      <span style="font-weight:800; color:var(--purple);">${pct}%</span>
+    </div>`;
+}
+
+// एक क्लिक में स्टेटस बदलना (डेटा अधूरा → तैयार → एंट्री → PEN)
+function setUdiseStatus(id, status) {
+  const u = appData.udiseStudents.find(x => x.id === id);
+  if (!u) return;
+  const miss = udiseMissing(u);
+  if (status !== 'Pending' && miss.length > 0) {
+    if (!confirm(`डेटा अधूरा है — कमी: ${miss.join(', ')}\n\nफ़िर भी स्टेटस बदलें?`)) return;
+  }
+  u.status = status;
+  saveData();
+  renderUdiseSection();
+  showToast(`स्टेटस बदला: ${UDISE_STATUS[status]}`);
+}
+
+// पूरा रिकॉर्ड एक बार में कॉपी — पोर्टल में टाइप करने के लिए
+function copyUdiseRecord(id) {
+  const u = appData.udiseStudents.find(x => x.id === id);
+  if (!u) return;
+  const rows = [
+    ['बच्चे का नाम', u.name],
+    ['पिता का नाम', u.parentName],
+    ['माता का नाम', u.motherName],
+    ['फ़ोन नंबर', u.parentPhone],
+    ['लिंग', u.gender],
+    ['क्लास', u.className],
+    ['सत्र', u.session],
+    ['एडमिशन तिथि', u.admissionDate],
+    ['रोल नंबर', u.rollNo],
+    ['आधार नंबर', u.aadhaar],
+    ['जन्मतिथि', u.dob],
+    ['वर्ग', u.category],
+    ['BPL', u.bpl],
+    ['मातृभाषा', u.motherTongue],
+    ['विकलांगता', u.disability],
+    ['पता', u.address],
+    ['स्कूल का नाम', u.schoolName],
+    ['UDISE कोड', u.udiseCode],
+    ['PEN नंबर', u.pen]
+  ];
+  const text = rows.filter(r => r[1] && String(r[1]).trim() !== '')
+    .map(r => `${r[0]}: ${r[1]}`).join('\n');
+  copyText(text || 'कोई जानकारी भरी नहीं है।', 'पूरा रिकॉर्ड कॉपी हो गया ✓');
 }
 
 function selectUdiseClass(c) {
@@ -1256,44 +1485,80 @@ function renderUdiseDetail() {
     return;
   }
 
+  const miss = udiseMissing(u);
+
   card.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
-      <h3 style="margin:0; font-size:22px; color:var(--purple);">${u.name} (${u.className})</h3>
-      <div style="display:flex; gap:8px;">
+      <h3 style="margin:0; font-size:22px; color:var(--purple);">${esc(u.name)} (${esc(u.className)})</h3>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn-purple btn-sm" onclick="copyUdiseRecord('${u.id}')">📋 पूरा रिकॉर्ड कॉपी</button>
         <button class="btn-outline btn-sm" onclick="openUdiseModal('${u.id}')">✏️ Edit</button>
         <button class="btn-danger btn-sm" onclick="deleteUdiseStudent('${u.id}')">🗑️ Delete</button>
       </div>
     </div>
 
+    ${miss.length
+      ? `<div class="missing-box">⚠️ डेटा अधूरा है — कमी: ${miss.map(esc).join(', ')}<br><span style="font-weight:500;">UDISE एंट्री से पहले ये भर लें, नहीं तो पोर्टल में दिक्कत आएगी।</span></div>`
+      : `<div class="ok-box">✅ डेटा पूरा है — UDISE एंट्री के लिए तैयार</div>`}
+
+    <div class="att-controls">
+      <strong>स्टेटस:</strong>
+      ${Object.keys(UDISE_STATUS).map(st => `
+        <button class="btn-sm ${u.status === st ? STATUS_BTN_CLASS[st] : 'btn-outline'}" onclick="setUdiseStatus('${u.id}','${st}')">${UDISE_STATUS[st]}</button>
+      `).join('')}
+    </div>
+
+    <h4>👦 बच्चे की पहचान</h4>
     <div class="detail-grid">
-      <div class="info-box"><div class="info-label">बच्चे का नाम</div><div class="info-val">${u.name}</div></div>
-      <div class="info-box"><div class="info-label">पेरेंट का नाम</div><div class="info-val">${u.parentName || '-'}</div></div>
-      <div class="info-box"><div class="info-label">पेरेंट का फ़ोन नंबर</div><div class="info-val">${u.parentPhone || '-'}</div></div>
+      ${fieldBox('बच्चे का नाम', u.name, true)}
+      ${fieldBox('लिंग (Gender)', u.gender, true)}
+      ${fieldBox('क्लास', u.className, true)}
+      ${fieldBox('सत्र (वर्ष)', u.session, true)}
+      ${fieldBox('एडमिशन तिथि', u.admissionDate, true)}
+      ${fieldBox('रोल नंबर', u.rollNo, true)}
+    </div>
+
+    <h4>👨‍👩‍👧 परिवार व श्रेणी</h4>
+    <div class="detail-grid">
+      ${fieldBox('पिता का नाम', u.parentName, true)}
+      ${fieldBox('माता का नाम', u.motherName, true)}
+      ${fieldBox('पेरेंट फ़ोन', u.parentPhone, true)}
+      ${fieldBox('वर्ग (Category)', u.category, true)}
+      ${fieldBox('BPL स्थिति', u.bpl, true)}
+      ${fieldBox('मातृभाषा', u.motherTongue, true)}
+      ${fieldBox('विकलांगता', u.disability, true)}
+      ${fieldBox('पता (Address)', u.address, true)}
+    </div>
+
+    <h4>🪪 आधार व जन्म विवरण</h4>
+    <div class="detail-grid">
+      ${fieldBox('आधार नंबर (12 अंक)', u.aadhaar, true)}
+      ${fieldBox('जन्मतिथि (DOB)', u.dob, true)}
+      ${fieldBox('आधार/पहचान नोट', u.aadhaarNote, true)}
     </div>
 
     <div class="udise-box">
-      <h4>🏫 अतिरिक्त UDISE विवरण (Extra UDISE Data Section)</h4>
+      <h4>🏫 UDISE पोर्टल विवरण</h4>
       <div class="detail-grid">
-        <div class="info-box"><div class="info-label">स्कूल का नाम</div><div class="info-val">${u.schoolName || '-'}</div></div>
-        <div class="info-box"><div class="info-label">11 अंकों का UDISE कोड</div><div class="info-val">${u.udiseCode || '-'}</div></div>
-        <div class="info-box"><div class="info-label">PEN नंबर</div><div class="info-val">${u.pen || '-'}</div></div>
-        <div class="info-box"><div class="info-label">जन्मतिथि (DOB)</div><div class="info-val">${u.dob || '-'}</div></div>
-        <div class="info-box"><div class="info-label">आधार / पहचान नोट</div><div class="info-val">${u.aadhaarNote || '-'}</div></div>
-        <div class="info-box"><div class="info-label">UDISE स्थिति (Status)</div><div class="info-val">${u.status || 'Pending'}</div></div>
+        ${fieldBox('स्कूल का नाम', u.schoolName, true)}
+        ${fieldBox('11 अंकों का UDISE कोड', u.udiseCode, true)}
+        ${fieldBox('PEN नंबर', u.pen, true)}
+        ${fieldBox('स्थिति', UDISE_STATUS[u.status] || u.status, false)}
       </div>
-      ${u.udiseNotes ? `<div class="info-box"><div class="info-label">UDISE नोट्स</div><div>${u.udiseNotes}</div></div>` : ''}
+      ${fieldBox('UDISE नोट्स', u.udiseNotes, true)}
     </div>
   `;
 }
 
 function openUdiseModal(id = null) {
   const u = id ? appData.udiseStudents.find(x => x.id === id) : null;
-  document.getElementById('modalTitle').innerText = u ? 'UDISE बच्चा एडिट करें' : 'नया UDISE बच्चा जोड़ें';
+  document.getElementById('modalTitle').innerText = u ? 'UDISE एडमिशन फ़ॉर्म — एडिट करें' : 'नया UDISE एडमिशन फ़ॉर्म';
   document.getElementById('modalBody').innerHTML = `
+    <h4 style="margin:0 0 10px; color:var(--purple);">👦 बच्चे की पहचान</h4>
     <div class="form-row">
       <div class="form-group">
-        <label>बच्चे का नाम *</label>
-        <input type="text" id="f_uName" value="${u ? u.name : ''}" placeholder="पूरा नाम">
+        <label>बच्चे का नाम * (आधार जैसा)</label>
+        <input type="text" id="f_uName" value="${u ? esc(u.name) : ''}" placeholder="पूरा नाम">
       </div>
       <div class="form-group">
         <label>क्लास *</label>
@@ -1304,54 +1569,129 @@ function openUdiseModal(id = null) {
     </div>
     <div class="form-row">
       <div class="form-group">
-        <label>पेरेंट का नाम</label>
-        <input type="text" id="f_uParent" value="${u ? (u.parentName || '') : ''}">
+        <label>सत्र (वर्ष)</label>
+        <input type="text" id="f_uSession" value="${u ? esc(u.session || '') : currentSession()}" placeholder="जैसे: 2026-27">
       </div>
       <div class="form-group">
-        <label>पेरेंट का फ़ोन नंबर</label>
-        <input type="text" id="f_uPhone" value="${u ? (u.parentPhone || '') : ''}">
+        <label>एडमिशन तिथि</label>
+        <input type="date" id="f_uAdmDate" value="${u ? (u.admissionDate || '') : ''}">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>लिंग (Gender)</label>
+        <select id="f_uGender">
+          <option value="">— चुनें —</option>
+          <option value="बालक" ${(u && u.gender === 'बालक') ? 'selected' : ''}>बालक (Boy)</option>
+          <option value="बालिका" ${(u && u.gender === 'बालिका') ? 'selected' : ''}>बालिका (Girl)</option>
+          <option value="अन्य" ${(u && u.gender === 'अन्य') ? 'selected' : ''}>अन्य (Other)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>रोल नंबर</label>
+        <input type="text" id="f_uRoll" value="${u ? esc(u.rollNo || '') : ''}" placeholder="जैसे: 15">
       </div>
     </div>
 
+    <h4 style="margin:16px 0 10px; color:var(--purple);">👨‍👩‍👧 परिवार व श्रेणी</h4>
+    <div class="form-row">
+      <div class="form-group">
+        <label>पिता का नाम *</label>
+        <input type="text" id="f_uParent" value="${u ? esc(u.parentName || '') : ''}" placeholder="पिता का नाम">
+      </div>
+      <div class="form-group">
+        <label>माता का नाम</label>
+        <input type="text" id="f_uMother" value="${u ? esc(u.motherName || '') : ''}" placeholder="माता का नाम">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>पेरेंट फ़ोन नंबर</label>
+        <input type="text" id="f_uPhone" value="${u ? esc(u.parentPhone || '') : ''}" placeholder="मोबाइल नंबर">
+      </div>
+      <div class="form-group">
+        <label>वर्ग (Category)</label>
+        <select id="f_uCategory">
+          <option value="">— चुनें —</option>
+          <option value="सामान्य" ${(u && u.category === 'सामान्य') ? 'selected' : ''}>सामान्य (General)</option>
+          <option value="अनुसूचित जाति" ${(u && u.category === 'अनुसूचित जाति') ? 'selected' : ''}>अनुसूचित जाति (SC)</option>
+          <option value="अनुसूचित जनजाति" ${(u && u.category === 'अनुसूचित जनजाति') ? 'selected' : ''}>अनुसूचित जनजाति (ST)</option>
+          <option value="अन्य पिछड़ा वर्ग" ${(u && u.category === 'अन्य पिछड़ा वर्ग') ? 'selected' : ''}>अन्य पिछड़ा वर्ग (OBC)</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>BPL स्थिति</label>
+        <select id="f_uBpl">
+          <option value="नहीं" ${(u && u.bpl === 'हाँ') ? '' : (!u ? 'selected' : '')}>नहीं</option>
+          <option value="हाँ" ${(u && u.bpl === 'हाँ') ? 'selected' : ''}>हाँ (BPL)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>मातृभाषा</label>
+        <input type="text" id="f_uTongue" value="${u ? esc(u.motherTongue || '') : ''}" placeholder="जैसे: हिंदी">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>विकलांगता (Disability)</label>
+        <select id="f_uDisability">
+          <option value="नहीं" ${(u && u.disability === 'हाँ') ? '' : (!u ? 'selected' : '')}>नहीं</option>
+          <option value="हाँ" ${(u && u.disability === 'हाँ') ? 'selected' : ''}>हाँ</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>पता (Address)</label>
+        <input type="text" id="f_uAddress" value="${u ? esc(u.address || '') : ''}" placeholder="गाँव / मोहल्ला">
+      </div>
+    </div>
+
+    <h4 style="margin:16px 0 10px; color:var(--purple);">🪪 आधार व जन्म विवरण</h4>
+    <div class="form-row">
+      <div class="form-group">
+        <label>आधार नंबर (12 अंक)</label>
+        <input type="text" id="f_uAadhaar" maxlength="12" inputmode="numeric" value="${u ? esc(u.aadhaar || '') : ''}" placeholder="12 अंकों का नंबर">
+      </div>
+      <div class="form-group">
+        <label>जन्मतिथि (DOB — आधार जैसी)</label>
+        <input type="date" id="f_uDob" value="${u ? (u.dob || '') : ''}">
+      </div>
+    </div>
+    <div class="form-group" style="margin-bottom:14px;">
+      <label>आधार/पहचान नोट</label>
+      <input type="text" id="f_uAadhaarNote" value="${u ? esc(u.aadhaarNote || '') : ''}" placeholder="कोई विशेष स्थिति या नोट">
+    </div>
+
     <div class="udise-box">
-      <h4>🏫 अतिरिक्त UDISE जानकारी</h4>
+      <h4>🏫 UDISE पोर्टल विवरण</h4>
       <div class="form-row">
         <div class="form-group">
           <label>स्कूल का नाम</label>
-          <input type="text" id="f_uSchool" value="${u ? (u.schoolName || '') : ''}" placeholder="स्कूल नाम">
+          <input type="text" id="f_uSchool" value="${u ? esc(u.schoolName || '') : ''}" placeholder="स्कूल नाम">
         </div>
         <div class="form-group">
           <label>11 अंकों का UDISE कोड</label>
-          <input type="text" id="f_uCode" value="${u ? (u.udiseCode || '') : ''}" placeholder="11 Digit UDISE Code">
+          <input type="text" id="f_uCode" maxlength="11" inputmode="numeric" value="${u ? esc(u.udiseCode || '') : ''}" placeholder="11 Digit UDISE Code">
         </div>
       </div>
       <div class="form-row">
         <div class="form-group">
           <label>PEN नंबर</label>
-          <input type="text" id="f_uPen" value="${u ? (u.pen || '') : ''}" placeholder="Permanent Education No.">
+          <input type="text" id="f_uPen" value="${u ? esc(u.pen || '') : ''}" placeholder="Permanent Education No.">
         </div>
         <div class="form-group">
-          <label>जन्मतिथि (DOB)</label>
-          <input type="date" id="f_uDob" value="${u ? (u.dob || '') : ''}">
-        </div>
-      </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label>आधार / पहचान नोट</label>
-          <input type="text" id="f_uAadhaar" value="${u ? (u.aadhaarNote || '') : ''}" placeholder="आधार स्थिति या नोट">
-        </div>
-        <div class="form-group">
-          <label>UDISE स्थिति (Status)</label>
+          <label>स्टेटस (काम कहाँ तक)</label>
           <select id="f_uStatus">
-            <option value="Pending" ${(u && u.status === 'Pending') ? 'selected' : ''}>Pending</option>
-            <option value="Entered" ${(u && u.status === 'Entered') ? 'selected' : ''}>Entered</option>
-            <option value="Verified" ${(u && u.status === 'Verified') ? 'selected' : ''}>Verified</option>
+            ${Object.keys(UDISE_STATUS).map(st => `
+              <option value="${st}" ${(u ? (u.status || 'Pending') : 'Pending') === st ? 'selected' : ''}>${UDISE_STATUS[st]}</option>
+            `).join('')}
           </select>
         </div>
       </div>
       <div class="form-group">
-        <label>अतिरिक्त UDISE नोट्स</label>
-        <input type="text" id="f_uNotes" value="${u ? (u.udiseNotes || '') : ''}" placeholder="कोई विशेष सुधार या नोट">
+        <label>UDISE नोट्स</label>
+        <input type="text" id="f_uNotes" value="${u ? esc(u.udiseNotes || '') : ''}" placeholder="कोई विशेष सुधार या नोट">
       </div>
     </div>
 
@@ -1368,16 +1708,30 @@ function saveUdiseStudent(id) {
   const dataObj = {
     name,
     className: document.getElementById('f_uClass').value,
+    session: document.getElementById('f_uSession').value.trim(),
+    admissionDate: document.getElementById('f_uAdmDate').value,
+    rollNo: document.getElementById('f_uRoll').value.trim(),
+    gender: document.getElementById('f_uGender').value,
     parentName: document.getElementById('f_uParent').value.trim(),
+    motherName: document.getElementById('f_uMother').value.trim(),
     parentPhone: document.getElementById('f_uPhone').value.trim(),
+    category: document.getElementById('f_uCategory').value,
+    bpl: document.getElementById('f_uBpl').value,
+    motherTongue: document.getElementById('f_uTongue').value.trim(),
+    disability: document.getElementById('f_uDisability').value,
+    address: document.getElementById('f_uAddress').value.trim(),
+    aadhaar: document.getElementById('f_uAadhaar').value.replace(/\s/g, ''),
+    dob: document.getElementById('f_uDob').value,
+    aadhaarNote: document.getElementById('f_uAadhaarNote').value.trim(),
     schoolName: document.getElementById('f_uSchool').value.trim(),
     udiseCode: document.getElementById('f_uCode').value.trim(),
     pen: document.getElementById('f_uPen').value.trim(),
-    dob: document.getElementById('f_uDob').value,
-    aadhaarNote: document.getElementById('f_uAadhaar').value.trim(),
     status: document.getElementById('f_uStatus').value,
     udiseNotes: document.getElementById('f_uNotes').value.trim()
   };
+
+  const err = validateUdiseData(dataObj);
+  if (err) { alert(err); return; }
 
   if (id) {
     const idx = appData.udiseStudents.findIndex(x => x.id === id);
@@ -1391,6 +1745,9 @@ function saveUdiseStudent(id) {
   saveData();
   closeModal();
   showView('udise');
+
+  const miss = udiseMissing(dataObj);
+  showToast(miss.length ? `सेव हुआ — अभी ${miss.length} फ़ील्ड बाकी हैं` : 'सेव हुआ ✓ डेटा पूरा है');
 }
 
 function deleteUdiseStudent(id) {
