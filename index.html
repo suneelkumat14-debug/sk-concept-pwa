@@ -309,6 +309,17 @@
     color: #166534;
     font-weight: 700;
   }
+  .dup-box {
+    background: #fee2e2;
+    border: 1.5px solid #fecaca;
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    font-size: 14px;
+    color: #991b1b;
+    font-weight: 600;
+  }
+  .badge-left { background: #e2e8f0; color: #475569; }
 
   /* Dashboard */
   .dashboard {
@@ -546,7 +557,11 @@
         <button class="btn-outline" onclick="showView('home')">← होम</button>
         <h2 style="margin:0;">🏫 UDISE स्टूडेंट्स (अलग रिकॉर्ड)</h2>
       </div>
-      <button class="btn-purple" onclick="openUdiseModal()">+ नया UDISE बच्चा जोड़ें</button>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn-outline btn-sm" onclick="openPenRegisterModal()">📜 PEN रजिस्टर</button>
+        <button class="btn-purple" onclick="openNewSessionModal()">🆕 नया सत्र</button>
+        <button class="btn-purple" onclick="openUdiseModal()">+ नया UDISE बच्चा</button>
+      </div>
     </div>
 
     <div class="class-tabs" id="udiseClassTabs"></div>
@@ -737,9 +752,12 @@ function renderDashboard() {
     else if (st === 'A') absent++;
   });
 
-  const udiseTotal = appData.udiseStudents.length;
-  const udiseEntered = appData.udiseStudents.filter(u => u.status === 'Entered' || u.status === 'Verified').length;
-  const udiseIncomplete = appData.udiseStudents.filter(u => udiseMissing(u).length > 0).length;
+  const udiseActive = appData.udiseStudents.filter(u => u.status !== 'Left');
+  const udiseTotal = udiseActive.length;
+  const udiseLeft = appData.udiseStudents.length - udiseTotal;
+  const udiseEntered = udiseActive.filter(u => u.status === 'Entered' || u.status === 'Verified').length;
+  const udiseIncomplete = udiseActive.filter(u => udiseMissing(u).length > 0).length;
+  const dupCount = getUdiseDuplicateIds().size;
 
   el.innerHTML = `
     <div class="stat-card success" onclick="showView('students')">
@@ -769,8 +787,15 @@ function renderDashboard() {
       <div class="stat-icon">🏫</div>
       <div class="stat-val">${udiseTotal - udiseEntered}</div>
       <div class="stat-label">UDISE एंट्री बाकी</div>
-      <div class="stat-sub">कुल ${udiseTotal} • ${udiseIncomplete} डेटा अधूरा</div>
+      <div class="stat-sub">कुल ${udiseTotal}${udiseLeft ? ` • ${udiseLeft} छूटे` : ''}${udiseIncomplete ? ` • ${udiseIncomplete} अधूरा` : ''}</div>
     </div>
+    ${dupCount > 0 ? `
+    <div class="stat-card danger" onclick="showView('udise')">
+      <div class="stat-icon">⚠️</div>
+      <div class="stat-val">${dupCount}</div>
+      <div class="stat-label">डुप्लीकेट रिकॉर्ड</div>
+      <div class="stat-sub">आधार/नाम दोहराए गए — जाँचें</div>
+    </div>` : ''}
   `;
 }
 
@@ -1332,13 +1357,15 @@ const UDISE_STATUS = {
   Pending: '⏳ डेटा अधूरा',
   Ready: '📋 डेटा तैयार',
   Entered: '✅ एंट्री हो गई',
-  Verified: '🏅 PEN आ गया'
+  Verified: '🏅 PEN आ गया',
+  Left: '🚫 स्कूल छोड़ दिया'
 };
 const STATUS_BTN_CLASS = {
   Pending: 'btn-danger',
   Ready: 'btn-purple',
   Entered: 'btn-primary',
-  Verified: 'btn-success'
+  Verified: 'btn-success',
+  Left: 'btn-outline'
 };
 
 // जिन फ़ील्ड के बिना UDISE एंट्री अधूरी मानी जाती है
@@ -1374,6 +1401,47 @@ function validateUdiseData(d) {
   return "";
 }
 
+// अगला शैक्षणिक सत्र (जैसे: 2026-27 → 2027-28)
+function nextSession() {
+  const start = parseInt(currentSession().split('-')[0], 10);
+  return `${start + 1}-${String(start + 2).slice(2)}`;
+}
+
+// डुप्लीकेट जाँच — एक ही आधार या नाम+जन्मतिथि कहीं और तो नहीं
+function getUdiseDupReasons(d, excludeId) {
+  const reasons = [];
+  const a = String(d.aadhaar || '').replace(/\s/g, '');
+  if (a) {
+    const others = appData.udiseStudents.filter(x =>
+      x.id !== excludeId && String(x.aadhaar || '').replace(/\s/g, '') === a);
+    if (others.length) reasons.push(`आधार ${a} पहले से "${others.map(o => o.name).join(', ')}" के रिकॉर्ड में है`);
+  }
+  if (d.name && d.dob) {
+    const others = appData.udiseStudents.filter(x =>
+      x.id !== excludeId && x.name === d.name && x.dob === d.dob);
+    if (others.length) reasons.push(`नाम "${d.name}" + जन्मतिथि ${d.dob} पहले से ${others.map(o => o.className).join(', ')} में मौजूद है`);
+  }
+  return reasons;
+}
+
+// जिन बच्चों का रिकॉर्ड दोहराया है — उनकी पहचान
+function getUdiseDuplicateIds() {
+  const ids = new Set();
+  const byAadhaar = {};
+  const byNameDob = {};
+  appData.udiseStudents.forEach(u => {
+    const a = String(u.aadhaar || '').replace(/\s/g, '');
+    if (a) (byAadhaar[a] = byAadhaar[a] || []).push(u.id);
+    if (u.name && u.dob) {
+      const k = u.name + '|' + u.dob;
+      (byNameDob[k] = byNameDob[k] || []).push(u.id);
+    }
+  });
+  Object.values(byAadhaar).forEach(g => { if (g.length > 1) g.forEach(i => ids.add(i)); });
+  Object.values(byNameDob).forEach(g => { if (g.length > 1) g.forEach(i => ids.add(i)); });
+  return ids;
+}
+
 /* ==================== UDISE MODULE (SEPARATE STORAGE) ==================== */
 function renderUdiseSection() {
   renderUdiseProgress();
@@ -1384,6 +1452,7 @@ function renderUdiseSection() {
 
   document.getElementById('udiseListTitle').innerText = `UDISE - ${selectedUdiseClass}`;
   const list = appData.udiseStudents.filter(u => u.className === selectedUdiseClass);
+  const dupIds = getUdiseDuplicateIds();
   const container = document.getElementById('udiseListContainer');
 
   if (list.length === 0) {
@@ -1391,7 +1460,7 @@ function renderUdiseSection() {
   } else {
     container.innerHTML = list.map(u => `
       <div class="list-item ${u.id === selectedUdiseId ? 'selected' : ''}" onclick="selectUdiseStudent('${u.id}')">
-        <span>${esc(u.name)}</span>
+        <span>${esc(u.name)}${dupIds.has(u.id) ? ' <span title="डुप्लीकेट रिकॉर्ड" style="color:var(--danger);">⚠️</span>' : ''}</span>
         <span class="badge badge-${(u.status || 'pending').toLowerCase()}">${UDISE_STATUS[u.status] || '⏳ डेटा अधूरा'}</span>
       </div>
     `).join('');
@@ -1404,13 +1473,16 @@ function renderUdiseProgress() {
   const el = document.getElementById('udiseProgress');
   if (!el) return;
   const list = appData.udiseStudents.filter(u => u.className === selectedUdiseClass);
-  const total = list.length;
+  const active = list.filter(u => u.status !== 'Left');
+  const total = active.length;
   if (total === 0) {
-    el.innerHTML = `<p style="color:var(--muted); margin:0 0 6px; font-size:14px;">अभी इस क्लास में कोई UDISE रिकॉर्ड नहीं — नया बच्चा जोड़ने पर प्रगति यहाँ दिखेगी।</p>`;
+    el.innerHTML = list.length > 0
+      ? `<p style="color:var(--muted); margin:0 0 6px; font-size:14px;">इस क्लास के सभी बच्चे स्कूल छोड़ चुके हैं। 🚫</p>`
+      : `<p style="color:var(--muted); margin:0 0 6px; font-size:14px;">अभी इस क्लास में कोई UDISE रिकॉर्ड नहीं — नया बच्चा जोड़ने पर प्रगति यहाँ दिखेगी।</p>`;
     return;
   }
-  const entered = list.filter(u => u.status === 'Entered' || u.status === 'Verified').length;
-  const complete = list.filter(u => udiseMissing(u).length === 0).length;
+  const entered = active.filter(u => u.status === 'Entered' || u.status === 'Verified').length;
+  const complete = active.filter(u => udiseMissing(u).length === 0).length;
   const pct = Math.round(entered * 100 / total);
   el.innerHTML = `
     <div class="att-controls" style="margin-bottom:14px;">
@@ -1427,7 +1499,7 @@ function setUdiseStatus(id, status) {
   const u = appData.udiseStudents.find(x => x.id === id);
   if (!u) return;
   const miss = udiseMissing(u);
-  if (status !== 'Pending' && miss.length > 0) {
+  if (status !== 'Pending' && status !== 'Left' && miss.length > 0) {
     if (!confirm(`डेटा अधूरा है — कमी: ${miss.join(', ')}\n\nफ़िर भी स्टेटस बदलें?`)) return;
   }
   u.status = status;
@@ -1466,6 +1538,122 @@ function copyUdiseRecord(id) {
   copyText(text || 'कोई जानकारी भरी नहीं है।', 'पूरा रिकॉर्ड कॉपी हो गया ✓');
 }
 
+/* ---------- PEN रजिस्टर ---------- */
+function openPenRegisterModal() {
+  const list = [...appData.udiseStudents].sort((a, b) => {
+    const pa = a.pen ? 1 : 0, pb = b.pen ? 1 : 0;
+    if (pa !== pb) return pa - pb;
+    const ci = CLASSES.indexOf(a.className) - CLASSES.indexOf(b.className);
+    if (ci !== 0) return ci;
+    return String(a.name).localeCompare(String(b.name), 'hi');
+  });
+  const withPen = list.filter(u => u.pen).length;
+
+  document.getElementById('modalTitle').innerText = '📜 PEN रजिस्टर (सब बच्चों के PEN की सूची)';
+  document.getElementById('modalBody').innerHTML = `
+    <div class="att-controls" style="margin-top:0;">
+      <span class="badge badge-verified">${withPen} को PEN मिला</span>
+      <span class="badge badge-pending">${list.length - withPen} को बाकी</span>
+      <button class="btn-purple btn-sm" onclick="copyPenRegister()">📋 लिस्ट कॉपी</button>
+    </div>
+    ${list.length === 0 ? '<p style="color:var(--muted);">कोई UDISE रिकॉर्ड नहीं है।</p>' : `
+    <div class="table-wrap">
+      <table class="dues">
+        <thead>
+          <tr><th>#</th><th>बच्चे का नाम</th><th>क्लास</th><th>PEN नंबर</th><th>स्टेटस</th></tr>
+        </thead>
+        <tbody>
+          ${list.map((u, i) => `
+            <tr>
+              <td>${i + 1}</td>
+              <td>${esc(u.name)}</td>
+              <td>${esc(u.className)}</td>
+              <td>${u.pen ? `<strong style="color:var(--success);">${esc(u.pen)}</strong>` : '<span style="color:var(--danger); font-weight:800;">बाकी</span>'}</td>
+              <td>${UDISE_STATUS[u.status] || u.status}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>`}
+  `;
+  document.getElementById('modalBackdrop').classList.remove('hidden');
+}
+
+function copyPenRegister() {
+  const list = [...appData.udiseStudents].sort((a, b) => CLASSES.indexOf(a.className) - CLASSES.indexOf(b.className));
+  const lines = list.map(u => `${u.name} — ${u.className} — ${u.pen || 'PEN बाकी'}`);
+  copyText(lines.join('\n') || 'कोई रिकॉर्ड नहीं।', 'PEN लिस्ट कॉपी हो गई ✓');
+}
+
+/* ---------- नया सत्र (कैरी-फ़ॉरवर्ड) ---------- */
+function openNewSessionModal() {
+  document.getElementById('modalTitle').innerText = '🆕 नया सत्र शुरू करें';
+  document.getElementById('modalBody').innerHTML = `
+    <div class="ok-box" style="margin-bottom:14px;">
+      मौजूदा सत्र: <strong>${currentSession()}</strong> — नया सत्र शुरू करने पर सारे सक्रिय बच्चों का सत्र बदल जाएगा।
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>नया सत्र (वर्ष)</label>
+        <input type="text" id="f_newSession" value="${nextSession()}" placeholder="जैसे: 2027-28">
+      </div>
+      <div class="form-group">
+        <label>क्लास बढ़ाना है?</label>
+        <label style="display:flex; align-items:center; gap:9px; font-weight:700; color:var(--text); font-size:15px; padding-top:6px;">
+          <input type="checkbox" id="f_promote" checked style="width:19px; height:19px;">
+          हाँ — सबको अगली क्लास में भेजें
+        </label>
+      </div>
+    </div>
+    <div class="missing-box" style="margin-bottom:14px; line-height:1.9;">
+      • कक्षा 3→4, 4→5 … 11→12 में बढ़ेंगे<br>
+      • कक्षा 12 के बच्चे <strong>🚫 स्कूल छोड़ दिया</strong> में चले जाएँगे (उनकी पढ़ाई पूरी)<br>
+      • जो पहले से स्कूल छोड़ चुके हैं, उन्हें छुआ नहीं जाएगा<br>
+      • इस साल नए एडमिशन वाले बच्चे अलग से जोड़ें — उनका स्टेटस "⏳ डेटा अधूरा" रहेगा
+    </div>
+    <div style="text-align:right;">
+      <button class="btn-purple" onclick="startNewSession()">नया सत्र शुरू करें</button>
+    </div>
+  `;
+  document.getElementById('modalBackdrop').classList.remove('hidden');
+}
+
+function startNewSession() {
+  const ns = document.getElementById('f_newSession').value.trim();
+  if (!/^\d{4}-\d{2}$/.test(ns)) { alert('सत्र का फ़ॉर्मैट सही डालें — जैसे: 2027-28'); return; }
+  const promote = document.getElementById('f_promote').checked;
+  const active = appData.udiseStudents.filter(u => u.status !== 'Left');
+  if (active.length === 0) { alert('कोई सक्रिय बच्चा नहीं है।'); return; }
+
+  const msg = `नया सत्र: ${ns}\n\n• ${active.length} बच्चों का सत्र बदलें` +
+    (promote ? '\n• सबको अगली क्लास में भेजें (कक्षा 12 के छूटेंगे)' : '\n• क्लास नहीं बदलें') +
+    '\n\nजारी रखें?';
+  if (!confirm(msg)) return;
+
+  let promoted = 0, graduated = 0;
+  active.forEach(u => {
+    u.session = ns;
+    if (promote) {
+      const idx = CLASSES.indexOf(u.className);
+      if (idx === CLASSES.length - 1) {
+        u.status = 'Left';
+        u.udiseNotes = (u.udiseNotes ? u.udiseNotes + ' | ' : '') + `${ns} — कक्षा 12 पूरी, स्कूल छोड़ दिया`;
+        graduated++;
+      } else if (idx >= 0) {
+        u.className = CLASSES[idx + 1];
+        promoted++;
+      }
+    }
+  });
+
+  saveData();
+  closeModal();
+  selectedUdiseClass = CLASSES[0];
+  selectedUdiseId = null;
+  renderAll();
+  showToast(`नया सत्र ${ns} ✓ — ${promoted} अगली क्लास में, ${graduated} छूटे`);
+}
+
 function selectUdiseClass(c) {
   selectedUdiseClass = c;
   selectedUdiseId = null;
@@ -1486,6 +1674,7 @@ function renderUdiseDetail() {
   }
 
   const miss = udiseMissing(u);
+  const dupReasons = getUdiseDupReasons(u, u.id);
 
   card.innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
@@ -1497,6 +1686,9 @@ function renderUdiseDetail() {
       </div>
     </div>
 
+    ${dupReasons.length
+      ? `<div class="dup-box">⚠️ <strong>डुप्लीकेट जाँच:</strong><br>• ${dupReasons.map(esc).join('<br>• ')}<br><span style="font-weight:500;">UDISE एंट्री से पहले जाँच लें — पोर्टल दोहराव रिजेक्ट करता है।</span></div>`
+      : ''}
     ${miss.length
       ? `<div class="missing-box">⚠️ डेटा अधूरा है — कमी: ${miss.map(esc).join(', ')}<br><span style="font-weight:500;">UDISE एंट्री से पहले ये भर लें, नहीं तो पोर्टल में दिक्कत आएगी।</span></div>`
       : `<div class="ok-box">✅ डेटा पूरा है — UDISE एंट्री के लिए तैयार</div>`}
@@ -1732,6 +1924,11 @@ function saveUdiseStudent(id) {
 
   const err = validateUdiseData(dataObj);
   if (err) { alert(err); return; }
+
+  const dups = getUdiseDupReasons(dataObj, id || '');
+  if (dups.length) {
+    if (!confirm(`⚠️ डुप्लीकेट जाँच:\n\n• ${dups.join('\n• ')}\n\nफ़िर भी सेव करें?`)) return;
+  }
 
   if (id) {
     const idx = appData.udiseStudents.findIndex(x => x.id === id);
