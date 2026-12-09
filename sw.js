@@ -1,5 +1,5 @@
 /* S.K Concept — Service Worker (offline support) */
-const CACHE_NAME = "sk-concept-v3";
+const CACHE_NAME = "sk-concept-v4";
 
 const ASSETS = [
   "./index.html",
@@ -23,6 +23,19 @@ self.addEventListener("activate", (event) => {
         keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
       ))
       .then(() => self.clients.claim())
+  );
+});
+
+// रिमाइंडर नोटिफ़िकेशन पर क्लिक → ऐप खोलो/फ़ोकस करो
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if ("focus" in client) return client.focus();
+      }
+      return clients.openWindow("./index.html");
+    })
   );
 });
 

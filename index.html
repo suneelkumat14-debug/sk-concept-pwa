@@ -461,6 +461,7 @@
   <div class="top-controls">
     <label style="font-weight:700; font-size:15px;">महीना:</label>
     <input type="month" id="globalMonth" onchange="onMonthChange()">
+    <button class="btn-outline btn-sm" onclick="openReminderModal()">🔔 रिमाइंडर</button>
     <button class="btn-outline btn-sm" onclick="openPinModal()">🔑 PIN</button>
     <button class="btn-outline btn-sm" onclick="backupData()">⬇️ Backup Data</button>
     <button class="btn-primary btn-sm" onclick="document.getElementById('restoreFile').click()">⬆️ Restore Data</button>
@@ -648,7 +649,8 @@ const STORAGE_KEY = "sk_concept_app_data_v1";
 let appData = {
   students: [], // {id, name, className, parentName, parentPhone, monthlyFee, oldDue, payments: {'YYYY-MM': amount}, attendance: {'YYYY-MM': {'YYYY-MM-DD': 'P'|'A'}}}
   teachers: [], // {id, name, phone, village, subject, monthlySalary, notes, salaryPaid: {'YYYY-MM': amount}, attendance: {'YYYY-MM': {'YYYY-MM-DD': 'P'|'A'}}}
-  udiseStudents: [] // {id, name, className, parentName, parentPhone, schoolName, udiseCode, pen, dob, aadhaarNote, status, udiseNotes}
+  udiseStudents: [], // {id, name, className, parentName, parentPhone, schoolName, udiseCode, pen, dob, aadhaarNote, status, udiseNotes}
+  reminders: [] // {id, title, date:'YYYY-MM-DD', time:'HH:MM', notified:false, done:false}
 };
 
 let selectedStudentClass = CLASSES[0];
@@ -671,6 +673,7 @@ function init() {
   if (saved) {
     try { appData = JSON.parse(saved); } catch(e) {}
   }
+  if (!Array.isArray(appData.reminders)) appData.reminders = [];
   const now = new Date();
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
@@ -678,6 +681,7 @@ function init() {
   renderAll();
   updateBackButton();
   checkLock();
+  startReminderScheduler();
 }
 
 function saveData() {
@@ -1652,6 +1656,161 @@ function startNewSession() {
   selectedUdiseId = null;
   renderAll();
   showToast(`नया सत्र ${ns} ✓ — ${promoted} अगली क्लास में, ${graduated} छूटे`);
+}
+
+/* ==================== REMINDERS (NOTIFICATIONS) ==================== */
+function uid() { return 'rm_' + Date.now() + '_' + Math.floor(Math.random() * 1000); }
+
+function openReminderModal() {
+  if (!Array.isArray(appData.reminders)) appData.reminders = [];
+  renderReminderModal();
+  document.getElementById('modalBackdrop').classList.remove('hidden');
+}
+
+function renderReminderModal() {
+  const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
+  const permBox =
+    perm === 'granted'
+      ? `<div class="ok-box">🔔 नोटिफ़िकेशन चालू है — ऐप का टैब खुला रहने तक समय पर अपने-आप अलर्ट मिलेगा।</div>`
+      : perm === 'denied'
+      ? `<div class="missing-box">🔕 नोटिफ़िकेशन ब्लॉक है — ब्राउज़र की एड्रेस बार 🔒 आइकॉन → अनुमतियाँ → नोटिफ़िकेशन "Allow" करें, फिर पेज रीलोड करें।</div>`
+      : perm === 'unsupported'
+      ? `<div class="missing-box">इस ब्राउज़र में नोटिफ़िकेशन सपोर्ट नहीं है।</div>`
+      : `<div class="att-controls" style="margin-top:0; margin-bottom:14px;"><button class="btn-purple" onclick="enableNotifications()">🔔 नोटिफ़िकेशन चालू करें</button><span style="font-size:13px; color:var(--muted);">समय पर अपने-आप अलर्ट के लिए ज़रूरी</span></div>`;
+
+  const now = new Date();
+  const list = [...appData.reminders].sort((a, b) =>
+    (a.date + a.time).localeCompare(b.date + b.time));
+  const pending = list.filter(r => !r.done);
+
+  document.getElementById('modalTitle').innerText = '🔔 रिमाइंडर (याद दिलाने वाला अलर्ट)';
+  document.getElementById('modalBody').innerHTML = `
+    ${permBox}
+
+    <div class="udise-box" style="margin-bottom:14px;">
+      <h4 style="margin-top:0;">➕ नया रिमाइंडर जोड़ें</h4>
+      <div class="form-row">
+        <div class="form-group">
+          <label>तारीख़</label>
+          <input type="date" id="f_rmDate" value="${now.toISOString().slice(0,10)}">
+        </div>
+        <div class="form-group">
+          <label>समय</label>
+          <input type="time" id="f_rmTime" value="09:00">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>क्या याद दिलाना है?</label>
+        <input type="text" id="f_rmTitle" placeholder="जैसे: रमेश की फ़ीस जमा करनी है">
+      </div>
+      <div style="text-align:right;">
+        <button class="btn-purple" onclick="addReminder()">रिमाइंडर सेव करें</button>
+      </div>
+    </div>
+
+    ${list.length === 0
+      ? '<p style="color:var(--muted);">कोई रिमाइंडर नहीं है। ऊपर से जोड़ें — जैसे "कल फ़ीस", "सोमवार क्लास 10 बजे"।</p>'
+      : `<div class="table-wrap">
+      <table class="dues">
+        <thead><tr><th>#</th><th>तारीख़-समय</th><th>संदेश</th><th>स्थिति</th><th></th></tr></thead>
+        <tbody>
+        ${list.map((r, i) => {
+          const past = !r.done && (r.date + ' ' + r.time) < `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+          return `<tr style="${r.done ? 'opacity:0.55;' : ''}">
+            <td>${i + 1}</td>
+            <td><strong>${esc(r.date)}</strong> ${esc(r.time)}</td>
+            <td>${esc(r.title)}</td>
+            <td>${r.done ? '✅ पूरा' : (past ? '<span style="color:var(--danger); font-weight:800;">⏰ समय निकला</span>' : '<span class="badge badge-ready">आना बाकी</span>')}</td>
+            <td style="white-space:nowrap;">
+              ${!r.done ? `<button class="btn-sm btn-success" onclick="doneReminder('${r.id}')">✅</button>` : ''}
+              <button class="btn-sm btn-danger" onclick="deleteReminder('${r.id}')">🗑️</button>
+            </td>
+          </tr>`;
+        }).join('')}
+        </tbody>
+      </table>
+    </div>
+    ${pending.length ? `<p style="font-size:13px; color:var(--muted); margin-top:8px;">${pending.length} रिमाइंडर बाकी — ऐप खुला रहने तक अपने-आप अलर्ट आता रहेगा।</p>` : ''}`}
+  `;
+}
+
+function addReminder() {
+  const date = document.getElementById('f_rmDate').value;
+  const time = document.getElementById('f_rmTime').value;
+  const title = document.getElementById('f_rmTitle').value.trim();
+  if (!date || !time || !title) { alert('तारीख़, समय और संदेश — तीनों भरें।'); return; }
+  appData.reminders.push({ id: uid(), title, date, time, notified: false, done: false });
+  saveData();
+  renderReminderModal();
+  showToast('रिमाइंडर सेव हो गया ✓');
+}
+
+function doneReminder(id) {
+  const r = appData.reminders.find(x => x.id === id);
+  if (r) { r.done = true; saveData(); renderReminderModal(); }
+}
+
+function deleteReminder(id) {
+  appData.reminders = appData.reminders.filter(x => x.id !== id);
+  saveData();
+  renderReminderModal();
+  showToast('रिमाइंडर हटाया गया');
+}
+
+function enableNotifications() {
+  if (!('Notification' in window)) { alert('इस ब्राउज़र में सपोर्ट नहीं है।'); return; }
+  Notification.requestPermission().then(p => {
+    renderReminderModal();
+    if (p === 'granted') {
+      showToast('नोटिफ़िकेशन चालू हो गया 🔔');
+      try { new Notification('📚 S.K Concept', { body: 'अब समय पर अलर्ट मिलेंगे 🔔', icon: 'icon-192.png' }); } catch(e) {}
+    }
+  });
+}
+
+function fireReminder(r) {
+  const body = `${r.date} ${r.time} — ${r.title}`;
+  const show = () => {
+    showToast(`🔔 ${r.title}`);
+    try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch(e) {}
+  };
+  if ('Notification' in window && Notification.permission === 'granted') {
+    // SW के ज़रिए दिखाओ (क्लिक करने पर ऐप खुलेगा)
+    if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.ready.then(reg => {
+        reg.showNotification('🔔 S.K Concept रिमाइंडर', {
+          body, icon: 'icon-192.png', badge: 'icon-192.png', tag: r.id
+        }).catch(() => { try { new Notification('🔔 S.K Concept रिमाइंडर', { body, icon: 'icon-192.png' }); } catch(e) { show(); } });
+      }).catch(show);
+    } else {
+      try { new Notification('🔔 S.K Concept रिमाइंडर', { body, icon: 'icon-192.png' }); } catch(e) { show(); }
+    }
+  } else {
+    show(); // अनुमति नहीं तो कम-से-कम ऐप के अंदर टोस्ट
+  }
+}
+
+// हर 30 सेकंड जाँच — समय हो गया तो अलर्ट भेजो
+function startReminderScheduler() {
+  if (window._rmTimer) clearInterval(window._rmTimer);
+  const tick = () => {
+    if (!Array.isArray(appData.reminders) || appData.reminders.length === 0) return;
+    const now = new Date();
+    const nowKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+    let changed = false;
+    appData.reminders.forEach(r => {
+      if (r.done || r.notified) return;
+      const when = `${r.date} ${r.time}`;
+      if (when <= nowKey) {
+        r.notified = true;
+        changed = true;
+        fireReminder(r);
+      }
+    });
+    if (changed) saveData();
+  };
+  tick();
+  window._rmTimer = setInterval(tick, 30000);
 }
 
 function selectUdiseClass(c) {
